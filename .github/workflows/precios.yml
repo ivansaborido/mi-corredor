@@ -24,7 +24,7 @@ jobs:
       - run: |
           git config user.name "precios"
           git config user.email "precios@users.noreply.github.com"
-          git add precios.json || true
+          git add precios.json diarios.json || true
           git diff --cached --quiet || (git commit -m "Precios del día" && git push)
       - if: steps.baja.outcome == 'failure'
         run: exit 1
