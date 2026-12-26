@@ -235,7 +235,8 @@ const Motor = (() => {
   }
 
   /* ---------- Recorrido completo ---------- */
-  function correr(M, paramsDe, desde, hasta) {
+  function correr(M, paramsDe, desde, hasta, retiro) {
+    let ret = 0, fRet = null, suelo = null; // dinero ya sacado; patr siempre lo incluye
     const F = M.fechas, dias = [], anual = {}; let patr = null, pico = 0, maxCaida = 0, actual = null, base = null, cap = 0, corte = false;
     for (let i = 0; i < F.length; i++) {
       const f = F[i]; if ((desde && f < desde) || (hasta && f >= hasta)) continue;
@@ -245,22 +246,23 @@ const Motor = (() => {
       const reserva = Object.values(anual).reduce((s, g) => s + irpf(g), 0);
       const dec = decidir(M, P, i, actual);
       let id = dec.id, por = dec.por;
-      corte = patr <= cap * (1 - P.stopTotal / 100);
+      if (retiro && !ret && f >= retiro && patr - reserva >= cap) { ret = cap; fRet = f; suelo = ret + (patr - ret) * (1 - P.stopTotal / 100); }
+      corte = patr <= (suelo ?? cap * (1 - P.stopTotal / 100));
       if (P.pausa) { id = null; por = 'Lo tienes en pausa.'; }
       else if (corte) { id = null; por = `Parada total: ha perdido más del ${P.stopTotal}% del capital.`; }
-      const r = dia(M, P, f, id, patr, patr - reserva);
+      const r = dia(M, P, f, id, patr - ret, patr - ret - reserva);
       if (dec.id) actual = dec.id;
       patr += r.g; anual[y] += r.g; pico = Math.max(pico, patr); maxCaida = Math.max(maxCaida, (pico - patr) / pico);
       const rf = M.dias[REF] && M.dias[REF][f]; let ref = dias.length ? dias[dias.length - 1].ref : cap;
       if (rf) { base ??= cap / (rf.b[0][1] * (1 + P.coste / 100)); ref = base * rf.b[rf.b.length - 1][4]; }
-      dias.push({ f, id, por, tabla: dec.tabla, ops: r.ops, g: r.g, parada: r.parada, patr, ref, reserva: Object.values(anual).reduce((s, g) => s + irpf(g), 0) });
+      dias.push({ f, ret, id, por, tabla: dec.tabla, ops: r.ops, g: r.g, parada: r.parada, patr, ref, reserva: Object.values(anual).reduce((s, g) => s + irpf(g), 0) });
     }
     const ops = dias.flatMap(d => d.ops.map(o => ({ ...o, id: d.id })));
     const u = dias[dias.length - 1], imp = u ? u.reserva : 0;
     const haceDos = u ? new Date(new Date(u.f + 'T12:00Z') - 61 * 864e5).toISOString().slice(0, 10) : '';
     const yU = u ? u.f.slice(0, 4) : '';
     const vig = -ops.filter(o => o.g < 0 && o.f >= haceDos && o.f.startsWith(yU)).reduce((s, o) => s + o.g, 0);
-    return { dias, ops, cap, patr: patr ?? 0, bruto: (patr ?? 0) - cap, imp, neto: (patr ?? 0) - cap - imp, anual, maxCaida, corte,
+    return { ret, fRet, dias, ops, cap, patr: patr ?? 0, bruto: (patr ?? 0) - cap, imp, neto: (patr ?? 0) - cap - imp, anual, maxCaida, corte,
       vig, impPeor: irpf((anual[yU] || 0) + vig) - irpf(anual[yU] || 0),
       ref: u ? u.ref - cap : 0, refNeto: u ? u.ref - cap - irpf(u.ref - cap) : 0, gastos: ops.reduce((s, o) => s + o.gastos, 0) };
   }
@@ -370,7 +372,8 @@ const Paciente = (() => {
   const senales = (M, P, id, f) => !id ? [] : activos(M, P).map(t => [t, M.S[t].ix.get(f)]).filter(([t, k]) => k >= 252 && porId[id].f(M.S[t], k)).sort((a, b) => M.S[a[0]].rk[126][a[1]] - M.S[b[0]].rk[126][b[1]]).map(q => q[0]);
   const semana = f => Math.floor((Date.parse(f) / 864e5 + 3) / 7);
 
-  function correr(M, paramsDe, desde, hasta) {
+  function correr(M, paramsDe, desde, hasta, retiro) {
+    let ret = 0, fRet = null, suelo = null; // dinero ya sacado; patr siempre lo incluye
     const F = M.fechas, dias = [], ops = [], anual = {}; let ab = [], caja = 0, cap = 0, patr = null, pico = 0, maxCaida = 0, dec = null, sem = null, corte = false, base = null, cesta = null;
     const px = {}; // último cierre conocido
     for (let i = 0; i < F.length; i++) {
@@ -381,30 +384,32 @@ const Paciente = (() => {
         if (patr === null) { caja = cap = patr = pico = P.capital; }
         if (semana(f) !== sem) { sem = semana(f); dec = decidir(M, P, i, dec?.id); }
         const res0 = Object.values(anual).reduce((s, g) => s + irpf(g), 0), compras = [], ventas = [], c = P.coste / 100; let libre = caja - res0;
+        const saca = retiro && !ret && f >= retiro; if (saca && libre >= cap) { ret = cap; fRet = f; caja -= ret; libre -= ret; suelo = ret + (patr - ret) * (1 - P.stopTotal / 100); }
+        const espera = saca && !ret;
         const cerrar = (o, pout, mot) => { const s = M.S[o.tk], g = o.q * (pout * (1 - c) - o.pin * (1 + c + s.itf)); caja += o.q * pout * (1 - c); anual[y] += g; const v = { ...o, pout, mot, out: f, g, gastos: o.q * (c * (o.pin + pout) + s.itf * o.pin) }; ventas.push(v); ops.push(v); };
-        if (dec.id && !P.pausa && !corte && i) for (const t of senales(M, P, dec.id, F[i - 1])) {
+        if (dec.id && !P.pausa && !corte && !espera && i) for (const t of senales(M, P, dec.id, F[i - 1])) {
           if (ab.length >= P.maxPos || libre < P.importe - 1e-9) break; if (ab.some(o => o.tk === t)) continue;
           const k = M.S[t].ix.get(f); if (k === undefined) continue; const pin = M.S[t].B[k][0], q = P.importe / (pin * (1 + c + M.S[t].itf));
           const o = { tk: t, f, pin, q, pico: pin, n: 0, dur: Math.min(porId[dec.id].dur, P.maxDias), id: dec.id, P: { tp: P.tp, sl: P.sl, trail: P.trail } };
           caja -= P.importe; libre -= P.importe; ab.push(o); compras.push(o); }
         ab = ab.filter(o => { const k = M.S[o.tk].ix.get(f); if (k === undefined) return true; const x = paso(o, M.S[o.tk].B[k], o.P, o.f === f); if (!x) return true; cerrar(o, ...x); return false; });
         for (const t of M.tks) { const k = M.S[t].ix.get(f); if (k !== undefined) px[t] = M.S[t].c[k]; }
-        const vale = o => o.q * (px[o.tk] ?? o.pin) * (1 - c); let val = caja + ab.reduce((s, o) => s + vale(o), 0);
-        if (!corte && val <= cap * (1 - P.stopTotal / 100)) { corte = true; for (const o of ab) cerrar(o, px[o.tk], 'parada total'); ab = []; val = caja; }
+        const vale = o => o.q * (px[o.tk] ?? o.pin) * (1 - c); let val = ret + caja + ab.reduce((s, o) => s + vale(o), 0);
+        if (!corte && val <= (suelo ?? cap * (1 - P.stopTotal / 100))) { corte = true; for (const o of ab) cerrar(o, px[o.tk], 'parada total'); ab = []; val = ret + caja; }
         const rk = M.S[REF]?.ix.get(f); let ref = dias.length ? dias[dias.length - 1].ref : cap;
         if (rk !== undefined) { base ??= cap / (M.S[REF].B[rk][0] * (1 + c)); ref = base * M.S[REF].c[rk]; }
         if (!cesta) { const T = activos(M, P).filter(t => M.S[t].ix.has(f)); cesta = T.map(t => [t, cap / T.length / (M.S[t].B[M.S[t].ix.get(f)][0] * (1 + c + M.S[t].itf))]); }
         const lista = cesta.reduce((s, [t, q]) => s + q * px[t], 0);
-        dias.push({ f, id: P.pausa || corte ? null : dec.id, por: corte ? `Parada total: ha perdido más del ${P.stopTotal}% del capital.` : P.pausa ? 'En pausa: no compra, pero sigue vigilando lo que tiene.' : dec.por, compras: compras.map(o => ({ ...o })), ventas, abiertas: ab.map(o => ({ ...o, px: px[o.tk] ?? o.pin, g: vale(o) - o.q * o.pin * (1 + c + M.S[o.tk].itf) })), g: val - patr, patr: val, ref, lista, reserva: Object.values(anual).reduce((s, g) => s + irpf(g), 0) });
+        dias.push({ f, id: P.pausa || corte ? null : dec.id, ret, por: espera ? 'Está juntando el dinero que has pedido sacar. No compra nada nuevo hasta tenerlo.' : corte ? `Parada total: ha perdido más del ${P.stopTotal}% del capital.` : P.pausa ? 'En pausa: no compra, pero sigue vigilando lo que tiene.' : dec.por, compras: compras.map(o => ({ ...o })), ventas, abiertas: ab.map(o => ({ ...o, px: px[o.tk] ?? o.pin, g: vale(o) - o.q * o.pin * (1 + c + M.S[o.tk].itf) })), g: val - patr, patr: val, ref, lista, reserva: Object.values(anual).reduce((s, g) => s + irpf(g), 0) });
         patr = val; pico = Math.max(pico, val); maxCaida = Math.max(maxCaida, (pico - val) / pico);
       }
     }
     const u = dias[dias.length - 1], lat = u ? u.abiertas.reduce((s, o) => s + o.g, 0) : 0, y = u?.f.slice(0, 4), imp = u ? u.reserva + irpf((anual[y] || 0) + lat) - irpf(anual[y] || 0) : 0, bruto = (patr ?? 0) - cap;
     const h2 = u ? new Date(Date.parse(u.f) - 61 * 864e5).toISOString().slice(0, 10) : '', vig = -ops.filter(o => o.g < 0 && o.out >= h2 && o.out.startsWith(y)).reduce((s, o) => s + o.g, 0);
     const abG = u ? u.abiertas.reduce((s, o) => s + o.q * o.pin * (M.S[o.tk].itf + .0005), 0) : 0;
-    return { dias, ops, cap, patr: patr ?? 0, bruto, imp, neto: bruto - imp, lat, anual, maxCaida, corte, vig, impPeor: irpf((anual[y] || 0) + vig) - irpf(anual[y] || 0), ref: u ? u.ref - cap : 0, refNeto: u ? u.ref - cap - irpf(u.ref - cap) : 0, lista: u ? u.lista - cap : 0, gastos: ops.reduce((s, o) => s + o.gastos, 0) + abG, dec };
+    return { ret, fRet, dias, ops, cap, patr: patr ?? 0, bruto, imp, neto: bruto - imp, lat, anual, maxCaida, corte, vig, impPeor: irpf((anual[y] || 0) + vig) - irpf(anual[y] || 0), ref: u ? u.ref - cap : 0, refNeto: u ? u.ref - cap - irpf(u.ref - cap) : 0, lista: u ? u.lista - cap : 0, gastos: ops.reduce((s, o) => s + o.gastos, 0) + abG, dec };
   }
-  function siguiente(M, P, r) { const d = decidir(M, P, M.fechas.length, r?.dec?.id), u = r?.dias[r.dias.length - 1], tengo = new Set((u?.abiertas || []).map(o => o.tk)), hueco = Math.max(0, Math.min(P.maxPos - tengo.size, Math.floor(((u ? u.patr - u.reserva - u.abiertas.reduce((s, o) => s + o.q * o.px, 0) : P.capital) + 1e-6) / P.importe)));
+  function siguiente(M, P, r) { const d = decidir(M, P, M.fechas.length, r?.dec?.id), u = r?.dias[r.dias.length - 1], tengo = new Set((u?.abiertas || []).map(o => o.tk)), hueco = Math.max(0, Math.min(P.maxPos - tengo.size, Math.floor(((u ? u.patr - u.ret - u.reserva - u.abiertas.reduce((s, o) => s + o.q * o.px, 0) : P.capital) + 1e-6) / P.importe)));
     const act = (r?.dec?.id && u && semana(u.f) === semana(prox(u.f))) ? { ...r.dec, tabla: d.tabla } : d; return { ...act, compra: senales(M, P, act.id, M.fechas[M.fechas.length - 1]).filter(t => !tengo.has(t)).slice(0, hueco) }; }
   const prox = f => { const d = new Date(Date.parse(f) + 864e5); while (d.getUTCDay() % 6 === 0) d.setTime(d.getTime() + 864e5); return d.toISOString().slice(0, 10); };
   function practica(sem = 5, n = 900, hoy = new Date(), lista) {
@@ -439,7 +444,7 @@ const ROB={
   P:{n:'Paciente',lema:'Guarda las compras días o semanas',c:'#257de0',mod:Paciente,ses:120,ops:30},
   R:{n:'Rápido',lema:'Compra y vende en el mismo día',c:'#b8418f',mod:Motor,ses:60,ops:100}};
 let E=mem.get('estado')||{};
-E={url:URL0,inicio:null,inicioP:null,...E};
+E={url:URL0,inicio:null,inicioP:null,...E};E.saca={P:null,R:null,...E.saca};
 E.log=Array.isArray(E.log)&&E.log.length?E.log:[{desde:'0000',P:{...Motor.DEF}}];
 E.logP=Array.isArray(E.logP)&&E.logP.length?E.logP:[{desde:'0000',P:{...Paciente.DEF}}];
 if(E.inicio&&!E.inicioP)E.inicioP=manana();
@@ -447,7 +452,7 @@ let D={R:null,P:null},M={},R={},C={},rob='P',vista='resumen',fase='ensayo',iDia=
 const lg=r=>r==='P'?'logP':'log',ini=r=>r==='P'?E.inicioP:E.inicio,def=r=>ROB[r].mod.DEF;
 const Pact=(r=rob)=>({...def(r),...E[lg(r)][E[lg(r)].length-1].P});
 const Pde=r=>f=>{let p=E[lg(r)][0].P;for(const l of E[lg(r)])if(l.desde<=f)p=l.P;return{...def(r),...p}};
-const guardar=()=>mem.set('estado',E)||toast('Este navegador no guarda los ajustes. Haz una copia desde Ajustes antes de cerrar.'),real=r=>!D[r].practica,todoReal=()=>real('P')&&real('R');
+const guardar=()=>(caja.set('estado',E),mem.set('estado',E))||toast('Este navegador no guarda los ajustes. Haz una copia desde Ajustes antes de cerrar.'),real=r=>!D[r].practica,todoReal=()=>real('P')&&real('R');
 const nom=t=>D.P.valores[t]?.n||D.R.valores[t]?.n||t;
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',4200)};
 
@@ -456,7 +461,7 @@ function calcFase(){
   if(!E.inicio||!todoReal())fase='ensayo';
   for(const k of['P','R']){
     const m=ROB[k].mod,sin=()=>({...Pact(k),pausa:false}),h=real(k)?ini(k):null;
-    R[k]=fase==='marcha'?m.correr(M[k],Pde(k),ini(k),null):m.correr(M[k],sin,k==='P'?M.P.fechas[Paciente.MINSES]:null,h);
+    R[k]=fase==='marcha'?m.correr(M[k],Pde(k),ini(k),null,E.saca[k]):m.correr(M[k],sin,k==='P'?M.P.fechas[Paciente.MINSES]:null,h);
   }
   // carrera: las dos cuentas desde el mismo día
   if(fase==='marcha')C=R;else{const d0=M.R.fechas[Motor.MINSES],s=k=>()=>({...Pact(k),pausa:false});C={P:Paciente.correr(M.P,s('P'),d0,real('P')?E.inicioP:null),R:Motor.correr(M.R,s('R'),d0,real('R')?E.inicio:null)}}
@@ -490,7 +495,7 @@ async function traer(manual){
 $('#fich').onchange=async ev=>{
   for(const f of ev.target.files)try{const t=await f.text(),j=/\.json$/i.test(f.name)||t.trim()[0]==='{'?JSON.parse(t):csv(t);
     if(j.copiaMiCorredor){if(!Array.isArray(j.estado?.log)||!j.estado.log.length)throw Error('la copia está dañada');const L=(l,r)=>l.map(x=>({desde:String(x.desde),P:limpiaP(x.P,r)}));
-      E={...E,inicio:j.estado.inicio||null,inicioP:j.estado.inicioP||(j.estado.inicio?manana():null),log:L(j.estado.log,'R'),logP:Array.isArray(j.estado.logP)&&j.estado.logP.length?L(j.estado.logP,'P'):E.logP};guardar();if(j.datos)D.R=valida(j.datos)}
+      E={...E,inicio:j.estado.inicio||null,inicioP:j.estado.inicioP||(j.estado.inicio?manana():null),log:L(j.estado.log,'R'),saca:{P:null,R:null,...j.estado.saca},logP:Array.isArray(j.estado.logP)&&j.estado.logP.length?L(j.estado.logP,'P'):E.logP};guardar();if(j.datos)D.R=valida(j.datos)}
     else if(esDiario(j))D.P=valida(j,true);else D.R=unir(D.R,valida(j));
     caja.set('R',D.R);caja.set('P',D.P);if(E.inicio&&todoReal())fase='marcha';recalcular();toast('Cargado: '+f.name)
   }catch(e){toast(f.name+': '+(e instanceof SyntaxError?'el archivo está dañado':e.message))}
@@ -548,13 +553,20 @@ function cabecera(){
   <div class="res num">${eur(d.g,1)}</div><p class="sub">${rob==='R'?(d.ops.length?pl(d.ops.length,'operación','operaciones')+(d.parada?', con parada del día':''):'Sin operaciones'):[d.compras.length&&pl(d.compras.length,'compra','compras'),d.ventas.length&&pl(d.ventas.length,'venta','ventas'),pl(d.abiertas.length,'inversión abierta','inversiones abiertas')].filter(Boolean).join(', ')}</p>${rob==='R'?gJornada(d):''}`
   :`<div class="dia"><p>La prueba cuenta desde el ${fch(ini(rob))}</p></div><p class="sub">El primer resultado saldrá aquí cuando cierre la primera sesión de bolsa.</p>`)}
 const V={};
+/* Recuperar lo invertido: se avisa cuando la ganancia limpia llega a lo que se puso */
+const listo=k=>fase==='marcha'&&R[k].dias.length>0&&!E.saca[k]&&R[k].neto>=R[k].cap;
+function recupera(){return`<section><h2>Recuperar lo que pusiste</h2><p class="nota">Cuando un robot gane, ya sin gastos ni impuestos, lo mismo que pusiste, te avisa aquí para que lo saques y siga solo con lo ganado.</p>${['P','R'].map(k=>{const X=R[k],v=Math.max(0,X.neto),p=Math.min(100,v/X.cap*100)||0,n=ROB[k].n;
+  if(fase!=='marcha'||!X.dias.length)return`<div class="pos"><div class="pt"><b>${n}</b><span>0,00 € de ${eur(Pact(k).capital)}</span></div><div class="rg"></div></div>`;
+  if(X.ret)return`<div class="pos"><div class="pt"><b>${n}</b><b class="g">Recuperado</b></div><p class="nota">Sacaste ${eur(X.ret)} el ${corta(X.fRet)}. Sigue con ${eur(X.patr-X.ret)}, todo ganancia. De ahí saldrán los impuestos.</p></div>`;
+  if(E.saca[k])return`<div class="pos"><div class="pt"><b>${n}</b><span>Sacando ${eur(X.cap)}</span></div><p class="nota">Saldrá en cuanto tenga ese dinero libre. Mientras, no compra nada nuevo.</p><button class="btn s" data-nosaca="${k}">Cancelar</button></div>`;
+  return`<div class="pos"><div class="pt"><b>${n}</b><span class="num">${eur(v)} de ${eur(X.cap)}</span></div><div class="rg"><i style="left:0;width:${p}%;background:var(--gana)"></i></div>${listo(k)?`<button class="btn" data-saca="${k}">Sacar ${eur(X.cap)} y seguir con lo ganado</button>`:`<p class="nota">Faltan ${eur(X.cap-v)}.</p>`}</div>`}).join('')}</section>`}
 const sig=()=>({P:Paciente.siguiente(M.P,Pact('P'),R.P),R:Motor.siguiente(M.R,Pact('R'),R.R.dias[R.R.dias.length-1]?.id||null)});
 V.resumen=()=>{
   const hay=C.P.dias.length||C.R.dias.length,s=sig(),ab=R.P.dias[R.P.dias.length-1]?.abiertas||[],L=[['P',C.P.neto],['R',C.R.neto],['F',C.P.dias.length?C.P.refNeto:C.R.refNeto]].sort((a,b)=>b[1]-a[1]),n=C.P.dias.length||C.R.dias.length,nf=k=>k==='F'?'El fondo mundial':'El robot '+ROB[k].n.toLowerCase();
   return(hay?`<section><h2>${nf(L[0][0])} va por delante</h2><p class="nota">${fase==='marcha'?`Prueba en marcha, ${pl(n,'sesión','sesiones')}.`:`Ensayo con las últimas ${n} sesiones.`} Cada uno empezó con ${eur(C.P.cap||C.R.cap)}.</p><div class="papel">${gLineas('gc',[...['P','R'].filter(k=>C[k].dias.length).map(k=>sR(k,C[k])),sF(C.P.dias.length?C.P:C.R)],C.P.cap||C.R.cap)}</div>
     <table class="cuenta">${L.map(([k,v],i)=>`<tr><td>${i+1}. ${k==='F'?'Fondo mundial':ROB[k].n}</td><td class="${cls(v)}"><b>${eur(v,1)}</b></td></tr>`).join('')}</table><p class="nota">Lo que quedaría tras gastos e impuestos.</p></section>`:'')+
   `<section><h2>Inversiones abiertas</h2>${ab.length?ab.map(regla).join(''):'<p>El robot paciente no tiene nada comprado. El rápido nunca guarda nada de un día para otro.</p>'}</section>
-  <section><h2>Próximas compras</h2><h3>Paciente</h3>${Pact('P').pausa?'<p>En pausa.</p>':s.P.compra.length?`<p>En la próxima apertura comprará <b>${s.P.compra.map(t=>esc(nom(t))).join(', ')}</b>.</p>${est('P',s.P.id)}`:`<p>${s.P.id?(ab.length>=Pact('P').maxPos?'Tiene todos los huecos llenos.':'Hoy ningún valor cumple su estrategia o no le queda dinero libre.'):s.P.por}</p>${s.P.id?est('P',s.P.id):''}`}
+  ${recupera()}<section><h2>Próximas compras</h2><h3>Paciente</h3>${Pact('P').pausa?'<p>En pausa.</p>':s.P.compra.length?`<p>En la próxima apertura comprará <b>${s.P.compra.map(t=>esc(nom(t))).join(', ')}</b>.</p>${est('P',s.P.id)}`:`<p>${s.P.id?(ab.length>=Pact('P').maxPos?'Tiene todos los huecos llenos.':'Hoy ningún valor cumple su estrategia o no le queda dinero libre.'):s.P.por}</p>${s.P.id?est('P',s.P.id):''}`}
   <h3 style="margin-top:14px">Rápido</h3>${Pact('R').pausa?'<p>En pausa.</p>':s.R.id?est('R',s.R.id)+'<p>Decide durante la mañana, según se muevan los precios.</p>':`<p>${s.R.por}</p>`}</section>
   <section><h2>Radar de inversiones</h2><p class="nota">Las ${M.P.tks.length} que vigila el robot paciente. Toca una columna para ordenar. "Sube" significa que está por encima de su media de 200 días.</p><div class="papel">${radar(ab)}</div></section>
   ${E.inicio?'':`<section><h2>Empezar</h2><p>Los dos robots arrancan a la vez, cada uno con su dinero ficticio.</p><button class="btn" data-a="empezar" ${todoReal()?'':'disabled'}>Empezar la prueba con precios reales</button>${todoReal()?'':'<p class="nota">Se activa cuando lleguen los precios reales.</p>'}</section>`}`};
@@ -576,7 +588,7 @@ V.cuentas=()=>{
   let B;if(rob==='P'&&X.dias.length>60){const m={};X.dias.forEach(d=>(m[d.f.slice(0,7)]??={t:conA(d.f),g:0}).g+=d.g);B=Object.values(m)}else B=X.dias.slice(-60).map(d=>({t:corta(d.f),g:d.g}));
   const sesgo=rob==='P'&&fase!=='marcha'&&real('P');
   return`<section><h2>${ne>X.refNeto?`El robot ${ROB[rob].n.toLowerCase()} va por delante del fondo`:`El fondo mundial va por delante del robot ${ROB[rob].n.toLowerCase()}`}</h2><p class="nota">El fondo es la referencia: los mismos ${eur(X.cap)} comprados el primer día y sin tocar.</p><div class="papel">${gLineas('gl',[sR(rob,X),sF(X)],X.cap)}</div>${sesgo?'<p class="nota" style="margin-top:8px">Este ensayo sale mejor de lo que habría salido de verdad: la lista está hecha hoy, con empresas que ya sabemos que han ido bien.</p>':''}</section>
-  <section><h2>De lo ganado a lo que te queda</h2><table class="cuenta"><tr><td>Compras y ventas</td><td>${eur(X.bruto+X.gastos,1)}</td></tr><tr><td>Gastos de operar${rob==='P'?' y tasas de compra':''}</td><td>${eur(-X.gastos)}</td></tr><tr><td>Apartado para Hacienda</td><td>${eur(-X.imp)}</td></tr><tr class="t"><td>Te queda</td><td class="${cls(ne)}">${eur(ne,1)}</td></tr><tr><td><small>El fondo, tras impuestos</small></td><td><small>${eur(X.refNeto,1)}</small></td></tr></table>${rob==='P'&&u.abiertas.length?`<p class="nota">Incluye ${eur(X.lat,1)} de inversiones que aún no ha vendido.</p>`:''}</section>
+  <section><h2>De lo ganado a lo que te queda</h2><table class="cuenta"><tr><td>Compras y ventas</td><td>${eur(X.bruto+X.gastos,1)}</td></tr><tr><td>Gastos de operar${rob==='P'?' y tasas de compra':''}</td><td>${eur(-X.gastos)}</td></tr><tr><td>Apartado para Hacienda</td><td>${eur(-X.imp)}</td></tr><tr class="t"><td>Te queda</td><td class="${cls(ne)}">${eur(ne,1)}</td></tr><tr><td><small>El fondo, tras impuestos</small></td><td><small>${eur(X.refNeto,1)}</small></td></tr></table>${X.ret?`<p class="nota">Ya sacaste ${eur(X.ret)}. Está incluido en el total.</p>`:''}${rob==='P'&&u.abiertas.length?`<p class="nota">Incluye ${eur(X.lat,1)} de inversiones que aún no ha vendido.</p>`:''}</section>
   <section><h2>Resultado por ${rob==='P'&&X.dias.length>60?'mes':'día'}</h2><p class="nota">${pl(X.ops.length,'operación cerrada','operaciones cerradas')}, ${g} con ganancia${X.ops.length?' ('+Math.round(100*g/X.ops.length)+'%)':''}. Peor racha: ${pct(-100*X.maxCaida)}.</p><div class="papel">${gBarras('gb',B,b=>eur(b.g,1))}</div>
   <details><summary>Ver las últimas operaciones</summary>${X.ops.length?`<table><tr><th>Valor</th><th>Venta</th><th>Resultado</th></tr>${X.ops.slice(-60).reverse().map(o=>`<tr><td>${esc(nom(o.tk))}<br><small>${o.mot}</small></td><td>${corta(o.out||o.f)}<br><small>${(o.out||o.f).slice(0,4)}</small></td><td class="${cls(o.g)}">${eur(o.g,1)}</td></tr>`).join('')}</table>`:'<p>Todavía ninguna.</p>'}</details></section>
   <section><h2>Impuestos de ${y}</h2><p>Ganancia ya cobrada este año: <b>${eur(X.anual[y]||0,1)}</b>. La app aparta <b>${eur(Motor.irpf(X.anual[y]||0))}</b> y ese dinero no se vuelve a invertir. Se calcula con los tramos del ahorro: 19% hasta 6.000 €, 21% hasta 50.000 €, y más a partir de ahí.</p>
@@ -610,7 +622,7 @@ V.ajustes=()=>{
   <section><p class="nota">Aplicación de simulación para uso personal. No envía órdenes a ningún bróker y no es asesoramiento financiero ni fiscal.</p></section>`};
 function pintar(){
   $('#cab').innerHTML=cabecera();
-  $('#aviso').innerHTML=todoReal()?'':'<div class="aviso"><div class="col"><b>Precios inventados.</b> Sirven para aprender a usar la app. Estos resultados no dicen nada de la bolsa.</div></div>';
+  $('#aviso').innerHTML=todoReal()?['P','R'].filter(listo).map(k=>`<div class="aviso"><div class="col"><b>El robot ${ROB[k].n.toLowerCase()} ya ha ganado lo que pusiste.</b> Puedes sacar tus ${eur(R[k].cap)} desde Resumen.</div></div>`).join(''):'<div class="aviso"><div class="col"><b>Precios inventados.</b> Sirven para aprender a usar la app. Estos resultados no dicen nada de la bolsa.</div></div>';
   $('#main').innerHTML=V[vista]();
   $('#nav').innerHTML=[['resumen','Resumen'],['dia','Día'],['cuentas','Cuentas'],['cerebro','Cerebro'],['ajustes','Ajustes']].map(([k,t])=>`<button data-v="${k}" ${k===vista?'aria-current="page"':''}><i></i>${t}</button>`).join('')}
 function cambiarP(n,r=rob){const P=limpiaP({...Pact(r),...n},r),k=lg(r);if(ini(r)){const d=manana(),u=E[k][E[k].length-1];if(u.desde===d)u.P=P;else E[k].push({desde:d,P})}else E[k]=[{desde:'0000',P}];lab=null;guardar();calcFase()}
@@ -623,18 +635,21 @@ document.addEventListener('click',e=>{
   else if(d.tp!==undefined){cambiarP({tp:+d.tp,sl:+d.sl});q();toast(`Guardado: ${+d.tp?'vende al +'+d.tp.replace('.',',')+'%':'sin objetivo de ganancia'} y corta al −${d.sl.replace('.',',')}%`)}
   else if(d.a==='empezar'){if(confirm('Los dos robots empezarán en la próxima sesión, con dinero ficticio y los parámetros de ahora. ¿Empezar?')){E.inicio=E.inicioP=manana();fase='marcha';guardar();calcFase();pintar();scrollTo(0,0);toast('Prueba en marcha')}}
   else if(d.a==='pausa'){const p=!Pact().pausa;cambiarP({pausa:p});q();toast(p?(rob==='P'?'Deja de comprar desde la próxima sesión. Lo abierto sigue con su tope.':'Parado desde la próxima sesión'):'Vuelve a operar en la próxima sesión')}
+  else if(d.saca){if(confirm(`El robot apartará ${eur(R[d.saca].cap)} en la próxima sesión y seguirá solo con lo ganado. ¿Sacarlo?`)){E.saca[d.saca]=manana();guardar();calcFase();q();toast('Pedido. Se aplica en la próxima sesión')}}
+  else if(d.nosaca){E.saca[d.nosaca]=null;guardar();calcFase();q()}
   else if(d.a==='lab')correLab();
   else if(d.a==='traer'){const u=$('#url').value.trim();if(!/^https:\/\//.test(u))return toast('La dirección tiene que empezar por https://');E.url=u;guardar();traer(true)}
   else if(d.a==='fich')$('#fich').click();
   else if(d.a==='copia')bajar('Mi_Corredor_copia.json',JSON.stringify({copiaMiCorredor:2,estado:E,datos:real('R')?D.R:null}),'application/json');
-  else if(d.a==='reset'){if(confirm('Se borran la fecha de inicio y los cambios de parámetros de los dos robots. Los precios se conservan. ¿Borrar la prueba?')){E={...E,inicio:null,inicioP:null,log:[{desde:'0000',P:{...Pact('R'),pausa:false}}],logP:[{desde:'0000',P:{...Pact('P'),pausa:false}}]};guardar();calcFase();pintar()}}
+  else if(d.a==='reset'){if(confirm('Se borran la fecha de inicio y los cambios de parámetros de los dos robots. Los precios se conservan. ¿Borrar la prueba?')){E={...E,inicio:null,inicioP:null,saca:{P:null,R:null},log:[{desde:'0000',P:{...Pact('R'),pausa:false}}],logP:[{desde:'0000',P:{...Pact('P'),pausa:false}}]};guardar();calcFase();pintar()}}
   else if(d.a==='csv'){const n=v=>String(+v.toFixed(4)).replace('.',',');bajar(`Operaciones_simuladas_${rob==='P'?'paciente':'rapido'}.csv`,'\ufeff'+['SIMULACION;Valor;Codigo;Fecha compra;Fecha venta;Titulos;Precio compra;Precio venta;Gastos;Resultado',...R[rob].ops.map(o=>['Ficticio',nom(o.tk),o.tk,o.f+(o.tin?' '+hora(o.tin):''),(o.out||o.f)+(o.tout?' '+hora(o.tout+15):''),n(o.q),n(o.pin),n(o.pout),n(o.gastos),n(o.g)].join(';'))].join('\r\n'),'text/csv')}
 });
 document.addEventListener('submit',e=>{e.preventDefault();const F=new FormData(e.target),n={};for(const k in RANGO[rob])if(F.has(k)&&String(F.get(k)).trim()!==''&&Number.isFinite(+F.get(k)))n[k]=+F.get(k);
   n.prudencia=F.get('prudencia');const v=F.getAll('val'),tot=e.target.querySelectorAll('[name=val]').length;if(!v.length)return toast('Marca al menos un valor');n.valores=v.length===tot?null:v;
   if((n.importe??0)>(n.capital??Pact().capital))return toast('El dinero por compra no puede superar el de partida');
   const y=scrollY;cambiarP(n);pintar();scrollTo(0,y);toast(ini(rob)?'Guardado. Vale desde la próxima sesión':'Guardado. El ensayo se ha recalculado')});
-(async()=>{D.R=await caja.get('R')||mem.get('datos');D.P=await caja.get('P');D.R??=Motor.practica();D.P??=Paciente.practica();if(E.inicio&&todoReal())fase='marcha';recalcular();pintar();traer(false)})();
+(async()=>{if(!mem.get('estado')){const c=await caja.get('estado');if(c)E={...E,...c}}
+  D.R=await caja.get('R')||mem.get('datos');D.P=await caja.get('P');D.R??=Motor.practica();D.P??=Paciente.practica();if(E.inicio&&todoReal())fase='marcha';recalcular();pintar();traer(false)})();
 
 </script>
 <script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});navigator.storage?.persist?.().catch(()=>{});</script>
