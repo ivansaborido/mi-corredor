@@ -90,6 +90,8 @@ details summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}
 .mv{display:grid;grid-template-columns:62px 1fr auto;gap:8px;padding:10px 0;border-bottom:1px solid var(--raya);font-variant-numeric:tabular-nums}.mv span{color:var(--gris)}
 .dos{display:grid;grid-template-columns:1fr 1fr;gap:10px}.dos .btn{font-size:.92rem;padding:10px 6px}
 .ord{border:0;background:none;font:inherit;color:inherit;font-weight:600;padding:8px 0;min-height:40px;white-space:nowrap}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.chips button{border:1.5px solid #9db3af;background:#fff;color:var(--tinta);font:inherit;font-size:.9rem;border-radius:8px;padding:8px 11px;min-height:44px}.chips button[aria-pressed=true]{background:var(--mar);color:#fff;border-color:var(--mar)}
+.not{color:var(--ganaT);display:inline-block;padding:4px 0}
 </style>
 </head>
 <body>
@@ -102,7 +104,7 @@ details summary{cursor:pointer;font-weight:600;padding:12px 0;min-height:44px}
 <script>/* Motor de Mi Corredor. Dinero ficticio: aquí no hay ninguna orden real. */
 const Motor = (() => {
   const REF = 'EUNL.DE';
-  const DEF = { capital: 1000, importe: 100, tp: 1, sl: 0.5, maxPos: 5, stopDia: 2, stopTotal: 10,
+  const DEF = { capital: 1000, importe: 100, tp: 1, sl: 0.5, maxPos: 5, maxOps: 5, stopDia: 2, stopTotal: 10,
     coste: 0.05, hora: 1035, prudencia: 'media', ventana: 30, pausa: false, valores: null };
   const MINSES = 20;
 
@@ -121,6 +123,12 @@ const Motor = (() => {
   for (const p of [0.5, 1]) BASE.push({ fam: 'Hueco', id: 'hue' + p,
     txt: `compra si abre un ${String(p).replace('.', ',')}% más barato que ayer y la primera media hora sube`,
     f: (b, i, x) => i === 1 && x.ayer && b[0][1] < x.ayer * (1 - p / 100) && b[1][4] > b[0][1] });
+  // Rango de apertura: idea de "Day Trader skill" (Jake Schincariol, licencia MIT), adaptada a velas de 15 minutos.
+  // El tope va a mitad del rango y nunca pasa de la pérdida máxima que pones tú.
+  for (const R of [1, 2]) BASE.push({ fam: 'Apertura', id: 'ape' + R,
+    txt: `compra si supera el máximo del primer cuarto de hora, corta a mitad de ese rango y vende al ganar ${R === 1 ? 'lo mismo que arriesga' : 'el doble de lo que arriesga'}`,
+    f: (b, i) => i >= 1 && i < 8 && b[i][4] > b[0][2],
+    niv: (b, pin, P) => { const s = Math.max((b[0][2] + b[0][3]) / 2, pin * (1 - P.sl / 100)); return s < pin * 0.9995 ? [s, pin + R * (pin - s)] : null; } });
   const EST = [];
   for (const b of BASE) for (const [h, t] of SALIDAS) EST.push({ ...b, id: b.id + '@' + h, salida: h, txt: b.txt + ' y ' + t });
   const porId = Object.fromEntries(EST.map(e => [e.id, e]));
@@ -134,7 +142,8 @@ const Motor = (() => {
       if (b[i + 1][0] >= fin - 15) return null;
       if (!e.f(b, i, x)) continue;
       const k = i + 1, pin = b[k][1];
-      const obj = pin * (1 + P.tp / 100), stp = pin * (1 - P.sl / 100);
+      let obj = pin * (1 + P.tp / 100), stp = pin * (1 - P.sl / 100);
+      if (e.niv) { const n = e.niv(b, pin, P); if (!n) return null; [stp, obj] = n; }
       for (let j = k; j < b.length; j++) {
         const [t, o, h, l, cl] = b[j];
         let out = null, mot = '';
@@ -217,13 +226,13 @@ const Motor = (() => {
   /* ---------- Un día de la cartera ---------- */
   function dia(M, P, f, id, patr, libre) {
     const cand = id ? sombra(M, P, f)[id].slice().sort((a, b) => a.tin - b.tin || (a.tk < b.tk ? -1 : 1)) : [];
-    const c = P.coste / 100, ab = [], ops = []; let caja = libre, hecho = 0, parada = false;
+    const c = P.coste / 100, ab = [], ops = []; let caja = libre, hecho = 0, hechas = 0, parada = false;
     const cerrar = (o, pout, tout, mot) => { const g = o.q * (pout * (1 - c) - o.pin * (1 + c)); hecho += g; caja += o.q * pout * (1 - c); ops.push({ ...o, pout, tout, mot, g, gastos: o.q * c * (o.pin + pout) }); };
     for (let t = 540; t <= 1050 && cand.length + ab.length; t += 15) {
       while (cand.length && cand[0].tin <= t) {
         const o = cand.shift();
-        if (parada || ab.length >= P.maxPos || caja < P.importe - 1e-9) continue;
-        const q = P.importe / (o.pin * (1 + c)); caja -= P.importe; ab.push({ ...o, q });
+        if (parada || ab.length >= P.maxPos || hechas >= P.maxOps || caja < P.importe - 1e-9) continue;
+        const q = P.importe / (o.pin * (1 + c)); caja -= P.importe; hechas++; ab.push({ ...o, q });
       }
       for (let k = ab.length - 1; k >= 0; k--) if (ab[k].tout <= t) { const o = ab.splice(k, 1)[0]; cerrar(o, o.pout, o.tout, o.mot); }
       let lat = 0; const px = o => { const b = M.dias[o.tk][f].b; let v = o.pin; for (const q of b) { if (q[0] > t) break; v = q[4]; } return v; };
@@ -422,6 +431,28 @@ const Paciente = (() => {
   return { REF, DEF, MINSES, EST, porId, preparar, correr, siguiente, practica, paso };
 })();
 if (typeof module !== 'undefined') module.exports = Paciente;
+/* Máquina del tiempo: baraja trozos de 10 sesiones del ensayo para imaginar 10.000 futuros.
+   Idea de "Day Trader skill" (Jake Schincariol, licencia MIT). El robot y el fondo viven siempre los mismos días. */
+const Tiempo = (() => {
+  const BL = 10, N = 10000, MIN = 250;
+  function simular(X, anios, flojo, semilla = 19, n = N) {
+    const D = X.dias, T = Math.round(anios * 252), a = new Float64Array(D.length - 1), b = new Float64Array(D.length - 1), m = a.length;
+    for (let i = 1; i < D.length; i++) { a[i - 1] = Math.log(D[i].patr / D[i - 1].patr); b[i - 1] = Math.log(D[i].ref / D[i - 1].ref); }
+    if (flojo) { // el fondo gana un 4% anual y el robot solo lo que le toca por moverse con él, sin ventaja propia
+      const mb = b.reduce((s, v) => s + v, 0) / m, ma = a.reduce((s, v) => s + v, 0) / m; let cv = 0, vb = 0; for (let i = 0; i < m; i++) { cv += (a[i] - ma) * (b[i] - mb); vb += (b[i] - mb) ** 2; }
+      const g = Math.log(1.04) / 252, beta = Math.max(0, cv / vb); for (let i = 0; i < m; i++) { b[i] += g - mb; a[i] += g * beta - ma; } }
+    const sa = new Float64Array(m + 1), sb = new Float64Array(m + 1); for (let i = 0; i < m; i++) { sa[i + 1] = sa[i] + a[i]; sb[i + 1] = sb[i] + b[i]; }
+    let s = semilla | 0; const rnd = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    const P = 12, cor = Array.from({ length: P }, (_, k) => Math.round((k + 1) * T / P)), cap = X.cap, V = cor.map(() => new Float64Array(n)), F = new Float64Array(n), limpio = v => v - Motor.irpf(v - cap); let pierde = 0, gana = 0, dobla = 0;
+    for (let k = 0; k < n; k++) { let la = 0, lb = 0, t = 0, c = 0;
+      while (t < T) { const h = Math.min(BL, cor[c] - t), i = Math.floor(rnd() * (m - h + 1)); la += sa[i + h] - sa[i]; lb += sb[i + h] - sb[i]; t += h; if (t === cor[c]) V[c++][k] = limpio(cap * Math.exp(la)); }
+      const x = V[P - 1][k], y = limpio(cap * Math.exp(lb)); F[k] = y; if (x < cap) pierde++; if (x > y) gana++; if (x >= 2 * cap) dobla++; }
+    const q = (v, p) => v[Math.min(n - 1, Math.floor(p * n))]; V.forEach(v => v.sort()); F.sort();
+    return { cor, T, cap, banda: V.map(v => [.05, .25, .5, .75, .95].map(p => q(v, p))), fondo: [.05, .5, .95].map(p => q(F, p)), pierde: pierde / n, gana: gana / n, dobla: dobla / n };
+  }
+  return { simular, MIN, N };
+})();
+if (typeof module !== 'undefined') module.exports = Tiempo;
 </script>
 <script>
 const URL0='https://raw.githubusercontent.com/ivansaborido/mi-corredor/main/precios.json';
@@ -458,6 +489,7 @@ const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clea
 
 function recalcular(r){ for(const k of r?[r]:['P','R']){D[k]??=ROB[k].mod.practica();M[k]=ROB[k].mod.preparar(D[k])} calcFase(); }
 function calcFase(){
+  maq=null;
   if(!E.inicio||!todoReal())fase='ensayo';
   for(const k of['P','R']){
     const m=ROB[k].mod,sin=()=>({...Pact(k),pausa:false}),h=real(k)?ini(k):null;
@@ -500,7 +532,7 @@ $('#fich').onchange=async ev=>{
     caja.set('R',D.R);caja.set('P',D.P);if(E.inicio&&todoReal())fase='marcha';recalcular();toast('Cargado: '+f.name)
   }catch(e){toast(f.name+': '+(e instanceof SyntaxError?'el archivo está dañado':e.message))}
   ev.target.value='';pintar()};
-const RANGO={R:{capital:[50,1e5],importe:[1,1e5],tp:[.1,20],sl:[.1,20],maxPos:[1,20],stopDia:[.1,20],stopTotal:[1,50],coste:[0,2],hora:[600,1035],ventana:[21,120]},
+const RANGO={R:{capital:[50,1e5],importe:[1,1e5],tp:[.1,20],sl:[.1,20],maxPos:[1,20],maxOps:[1,50],stopDia:[.1,20],stopTotal:[1,50],coste:[0,2],hora:[600,1035],ventana:[21,120]},
   P:{capital:[50,1e5],importe:[1,1e5],tp:[0,100],sl:[1,50],trail:[1,50],maxPos:[1,20],maxDias:[2,250],stopTotal:[1,50],coste:[0,2],ventana:[250,1000]}};
 function limpiaP(p,r=rob){const o={...def(r)};for(const k in RANGO[r]){const n=+p?.[k];if(Number.isFinite(n))o[k]=Math.min(RANGO[r][k][1],Math.max(RANGO[r][k][0],n))}
   if(['alta','media','baja'].includes(p?.prudencia))o.prudencia=p.prudencia;o.pausa=!!p?.pausa;o.valores=Array.isArray(p?.valores)?p.valores.map(String):null;return o}
@@ -537,10 +569,17 @@ function tip(id,n,a,b,W,txt,X){const g=document.getElementById(id);if(!g)return;
   g.onpointermove=g.onpointerdown=mv;g.onpointerleave=()=>{tp.style.display='none';cx.setAttribute('visibility','hidden')}}
 
 /* ---------- Piezas ---------- */
+const noti=t=>`<a class="not" target="_blank" rel="noopener" href="https://news.google.com/search?q=${encodeURIComponent('"'+nom(t)+'" bolsa when:7d')}&hl=es&gl=ES&ceid=ES:es">Noticias</a>`;
 const est=(r,id,no='No compra nada')=>{const e=id&&ROB[r].mod.porId[id];return`<div class="est"><b>${e?e.fam:no}</b>${e?`<br>${may(e.txt)}.`:''}</div>`};
+/* Ficha antes de comprar: qué se juega en euros */
+function ficha(t){const P=Pact('P'),c=P.coste/100,i=M.P.S[t].itf,v=k=>P.importe*((1+k)*(1-c)/(1+c+i)-1),sl=Math.min(P.sl,P.trail)/100;
+  return`<div class="pos"><div class="pt"><b>${esc(nom(t))}</b><b class="num">${eur(P.importe)}</b></div><p class="nota">Si toca el tope pierde unos <b class="p">${eur(-v(-sl))}</b>. ${P.tp?`Si llega al objetivo gana unos <b class="g">${eur(v(P.tp/100))}</b> antes de impuestos.`:'Sin objetivo: lo deja correr.'} ${noti(t)}</p></div>`}
+/* Lo que se perdería si hoy saltaran todos los topes */
+function riesgo(ab){const P=Pact('P'),q=ab.reduce((s,o)=>{const stp=Math.max(o.pin*(1-o.P.sl/100),o.pico*(1-o.P.trail/100));return s+o.q*(o.px-Math.min(stp,o.px))*(1-P.coste/100)},0),u=R.P.dias[R.P.dias.length-1];
+  return`<p class="nota">Si mañana saltaran todos los topes a la vez perdería unos <b>${eur(q)}</b>, un ${(100*q/(u.patr-u.ret)).toFixed(1).replace('.',',')}% de lo que tiene. Con un salto brusco de precios podría ser más.</p>`}
 /* Regla de una compra abierta: dónde está el precio entre el tope de pérdida y el objetivo */
 function regla(o){const stp=Math.max(o.pin*(1-o.P.sl/100),o.pico*(1-o.P.trail/100)),obj=o.P.tp>0?o.pin*(1+o.P.tp/100):Math.max(o.px,o.pin)*1.1,u=v=>Math.max(0,Math.min(100,(v-stp)/(obj-stp)*100)),e=u(o.pin),p=u(o.px);
-  return`<div class="pos"><div class="pt"><b>${esc(nom(o.tk))}</b><b class="num ${cls(o.g)}">${eur(o.g,1)}</b></div><div class="rg"><i style="left:${Math.min(e,p)}%;width:${Math.abs(p-e)}%;background:var(--${p>=e?'gana':'pierde'})"></i><u style="left:${e}%"></u><s style="left:${p}%"></s></div><div class="pt nota"><span>vende a ${eur(stp)}</span><span>${o.P.tp>0?`objetivo ${eur(obj)}`:'sin objetivo'}</span></div><p class="nota">Comprado el ${corta(o.f)} a ${eur(o.pin)}. Ahora ${eur(o.px)}. Lleva ${o.n} de ${o.dur} sesiones.</p></div>`}
+  return`<div class="pos"><div class="pt"><b>${esc(nom(o.tk))}</b><b class="num ${cls(o.g)}">${eur(o.g,1)}</b></div><div class="rg"><i style="left:${Math.min(e,p)}%;width:${Math.abs(p-e)}%;background:var(--${p>=e?'gana':'pierde'})"></i><u style="left:${e}%"></u><s style="left:${p}%"></s></div><div class="pt nota"><span>vende a ${eur(stp)}</span><span>${o.P.tp>0?`objetivo ${eur(obj)}`:'sin objetivo'}</span></div><p class="nota">Comprado el ${corta(o.f)} a ${eur(o.pin)}. Ahora ${eur(o.px)}. Lleva ${o.n} de ${o.dur} sesiones. ${noti(o.tk)}</p></div>`}
 const selR=()=>`<div class="fase" role="group" aria-label="Robot">${['P','R'].map(k=>`<button data-rob="${k}" aria-pressed="${k===rob}">${ROB[k].n}</button>`).join('')}</div>`;
 const mar=()=>!!E.inicio&&todoReal();
 const selF=()=>mar()?`<button class="enl" data-fase="${fase==='marcha'?'ensayo':'marcha'}">${fase==='marcha'?'Ver el ensayo':'Ver la prueba en marcha'}</button>`:`<small>${todoReal()?'Ensayo con el pasado':'Práctica'}</small>`;
@@ -565,13 +604,13 @@ V.resumen=()=>{
   const hay=C.P.dias.length||C.R.dias.length,s=sig(),ab=R.P.dias[R.P.dias.length-1]?.abiertas||[],L=[['P',C.P.neto],['R',C.R.neto],['F',C.P.dias.length?C.P.refNeto:C.R.refNeto]].sort((a,b)=>b[1]-a[1]),n=C.P.dias.length||C.R.dias.length,nf=k=>k==='F'?'El fondo mundial':'El robot '+ROB[k].n.toLowerCase();
   return(hay?`<section><h2>${nf(L[0][0])} va por delante</h2><p class="nota">${fase==='marcha'?`Prueba en marcha, ${pl(n,'sesión','sesiones')}.`:`Ensayo con las últimas ${n} sesiones.`} Cada uno empezó con ${eur(C.P.cap||C.R.cap)}.</p><div class="papel">${gLineas('gc',[...['P','R'].filter(k=>C[k].dias.length).map(k=>sR(k,C[k])),sF(C.P.dias.length?C.P:C.R)],C.P.cap||C.R.cap)}</div>
     <table class="cuenta">${L.map(([k,v],i)=>`<tr><td>${i+1}. ${k==='F'?'Fondo mundial':ROB[k].n}</td><td class="${cls(v)}"><b>${eur(v,1)}</b></td></tr>`).join('')}</table><p class="nota">Lo que quedaría tras gastos e impuestos.</p></section>`:'')+
-  `<section><h2>Inversiones abiertas</h2>${ab.length?ab.map(regla).join(''):'<p>El robot paciente no tiene nada comprado. El rápido nunca guarda nada de un día para otro.</p>'}</section>
-  ${recupera()}<section><h2>Próximas compras</h2><h3>Paciente</h3>${Pact('P').pausa?'<p>En pausa.</p>':s.P.compra.length?`<p>En la próxima apertura comprará <b>${s.P.compra.map(t=>esc(nom(t))).join(', ')}</b>.</p>${est('P',s.P.id)}`:`<p>${s.P.id?(ab.length>=Pact('P').maxPos?'Tiene todos los huecos llenos.':'Hoy ningún valor cumple su estrategia o no le queda dinero libre.'):s.P.por}</p>${s.P.id?est('P',s.P.id):''}`}
+  `<section><h2>Inversiones abiertas</h2>${ab.length?riesgo(ab)+ab.map(regla).join(''):'<p>El robot paciente no tiene nada comprado. El rápido nunca guarda nada de un día para otro.</p>'}</section>
+  ${recupera()}<section><h2>Próximas compras</h2><h3>Paciente</h3>${Pact('P').pausa?'<p>En pausa.</p>':s.P.compra.length?`<p>En la próxima apertura comprará:</p>${s.P.compra.map(ficha).join('')}${est('P',s.P.id)}`:`<p>${s.P.id?(ab.length>=Pact('P').maxPos?'Tiene todos los huecos llenos.':'Hoy ningún valor cumple su estrategia o no le queda dinero libre.'):s.P.por}</p>${s.P.id?est('P',s.P.id):''}`}
   <h3 style="margin-top:14px">Rápido</h3>${Pact('R').pausa?'<p>En pausa.</p>':s.R.id?est('R',s.R.id)+'<p>Decide durante la mañana, según se muevan los precios.</p>':`<p>${s.R.por}</p>`}</section>
   <section><h2>Radar de inversiones</h2><p class="nota">Las ${M.P.tks.length} que vigila el robot paciente. Toca una columna para ordenar. "Sube" significa que está por encima de su media de 200 días.</p><div class="papel">${radar(ab)}</div></section>
   ${E.inicio?'':`<section><h2>Empezar</h2><p>Los dos robots arrancan a la vez, cada uno con su dinero ficticio.</p><button class="btn" data-a="empezar" ${todoReal()?'':'disabled'}>Empezar la prueba con precios reales</button>${todoReal()?'':'<p class="nota">Se activa cuando lleguen los precios reales.</p>'}</section>`}`};
 function radar(ab){const T=M.P.tks.map(t=>{const s=M.P.S[t],k=s.c.length-1,v=n=>(s.c[k]/s.c[k-n]-1)*100;return{t,m1:v(21),m6:v(126),a1:v(252),sube:s.c[k]>s.m200[k]}}).sort((a,b)=>b[orden]-a[orden]),ten=new Set(ab.map(o=>o.tk));
-  return`<table><tr><th>Valor</th>${[['m1','1 mes'],['m6','6 meses'],['a1','1 año']].map(([k,n])=>`<th aria-sort="${orden===k?'descending':'none'}"><button class="ord" data-ord="${k}">${n}${orden===k?' ▾':''}</button></th>`).join('')}</tr>${T.map(x=>`<tr><td><b>${esc(nom(x.t))}</b><br><small>${esc(D.P.valores[x.t].s||'')}${x.sube?', sube':', baja'}${ten.has(x.t)?', <b>comprado</b>':''}</small></td>${['m1','m6','a1'].map(k=>`<td class="${cls(x[k])}">${pct(x[k],1)}</td>`).join('')}</tr>`).join('')}</table>`}
+  return`<table><tr><th>Valor</th>${[['m1','1 mes'],['m6','6 meses'],['a1','1 año']].map(([k,n])=>`<th aria-sort="${orden===k?'descending':'none'}"><button class="ord" data-ord="${k}">${n}${orden===k?' ▾':''}</button></th>`).join('')}</tr>${T.map(x=>`<tr><td><b>${esc(nom(x.t))}</b><br><small>${esc(D.P.valores[x.t].s||'')}${x.sube?', sube':', baja'}${ten.has(x.t)?', <b>comprado</b>':''}<br>${noti(x.t)}</small></td>${['m1','m6','a1'].map(k=>`<td class="${cls(x[k])}">${pct(x[k],1)}</td>`).join('')}</tr>`).join('')}</table>`}
 V.dia=()=>{
   const X=R[rob],d=X.dias[iDia];if(!d)return'<section><h2>Todavía no hay días</h2><p>El plan para la próxima sesión está en Resumen.</p></section>';
   if(rob==='R')return`<section><h2>Qué hizo ese día</h2>${est('R',d.id,'No compró nada')}<p>${d.por}</p>${d.ops.length?`<div class="papel"><table><tr><th>Valor</th><th>Compra</th><th>Venta</th><th>Resultado</th></tr>${d.ops.map(o=>`<tr><td>${esc(nom(o.tk))}<br><small>${o.mot}</small></td><td>${hora(o.tin)}<br><small>${eur(o.pin)}</small></td><td>${hora(o.tout+15)}<br><small>${eur(o.pout)}</small></td><td class="${cls(o.g)}"><b>${eur(o.g,1)}</b></td></tr>`).join('')}</table></div>`:''}</section>`;
@@ -595,10 +634,25 @@ V.cuentas=()=>{
   ${X.impPeor>.005?`<p style="margin-top:8px">Ojo con las pérdidas de los dos últimos meses (${eur(X.vig)}). Si el robot vuelve a comprar los mismos valores, Hacienda puede no dejarte descontarlas todavía. En ese caso harían falta ${eur(X.impPeor)} más.</p>`:''}
   <button class="btn s" data-a="csv">Descargar operaciones para el gestor</button><p class="nota" style="margin-top:8px">Mientras el dinero sea ficticio no hay nada que declarar. Con dinero real, confirma el cálculo con tu gestor.</p></section>
   <section><h2>¿Listo para dinero real?</h2>${requisitos().map(([k,t])=>`<div class="req ${k?'si':''}"><span aria-label="${k?'Cumplido':'Pendiente'}">${k?'✓':''}</span><p>${t}</p></div>`).join('')}<p class="nota" style="margin-top:10px">Solo cuenta la prueba en marcha, no el ensayo. Cumplirlo todo no asegura que vaya a seguir ganando.</p></section>`};
+let maq=null,mAn=3,mFl=false;
+function pintaMaq(){
+  const X=rob==='P'?EN():null;if(!X)return'<p>El robot rápido solo tiene unas semanas de historia. Hace falta un año de sesiones para que esto diga algo.</p>';
+  const ctl=`<div class="chips" role="group" aria-label="Plazo">${[[.5,'6 meses'],[1,'1 año'],[3,'3 años'],[5,'5 años'],[10,'10 años']].map(([a,t])=>`<button data-an="${a}" aria-pressed="${a===mAn}">${t}</button>`).join('')}</div><div class="chips" role="group" aria-label="Cómo va la bolsa"><button data-fl="0" aria-pressed="${!mFl}">Como estos años</button><button data-fl="1" aria-pressed="${mFl}">Con prudencia</button></div>`;
+  if(!maq)return ctl+'<button class="btn s" data-a="maq">Imaginar 10.000 futuros</button>';
+  const m=maq,W=340,H=200,l=50,r=8,t=10,b=22,P=[[m.cap,m.cap,m.cap,m.cap,m.cap],...m.banda],lo=Math.min(...P.map(q=>q[0]),m.cap),hi=Math.max(...P.map(q=>q[4])),x=i=>l+(W-l-r)*i/(P.length-1),y=v=>t+(H-t-b)*(hi-v)/(hi-lo||1);
+  const ar=(i,j,o)=>`<path d="${P.map((q,k)=>(k?'L':'M')+x(k).toFixed(1)+' '+y(q[j]).toFixed(1)).join('')}${P.map((q,k)=>'L'+x(k).toFixed(1)+' '+y(q[i]).toFixed(1)).reverse().join('')}Z" fill="#257de0" opacity="${o}"/>`;
+  const pa=[50,100,200,250,500,1000,2000,5000,10000,20000,50000].find(p=>(hi-lo)/p<=5)||100000;let g='';for(let v=Math.ceil(lo/pa)*pa;v<=hi;v+=pa)g+=`<line x1="${l}" x2="${W-r}" y1="${y(v)}" y2="${y(v)}" stroke="#e1e9e7"/><text x="${l-6}" y="${y(v)+4}" text-anchor="end">${v.toLocaleString('es-ES')} €</text>`;
+  const pl10=p=>p>0&&p<.01?'menos de 1':Math.round(p*100),z=m.banda[11],te=mAn<1?'6 meses':mAn===1?'1 año':mAn+' años';
+  return ctl+`<div class="papel"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Abanico de futuros posibles">${g}${ar(0,4,.18)}${ar(1,3,.32)}<line x1="${l}" x2="${W-r}" y1="${y(m.cap)}" y2="${y(m.cap)}" stroke="#132625" stroke-dasharray="4 4"/><path d="${P.map((q,k)=>(k?'L':'M')+x(k).toFixed(1)+' '+y(q[2]).toFixed(1)).join('')}" fill="none" stroke="#257de0" stroke-width="2.5"/><text x="${l}" y="${H-5}">hoy</text><text x="${W-r}" y="${H-5}" text-anchor="end">${te}</text></svg><p class="nota">Línea: el futuro de en medio. Franja oscura: la mitad de los futuros. Franja clara: 9 de cada 10. A rayas, lo que pusiste.</p></div>
+  <table class="cuenta"><tr><td>Tus ${eur(m.cap)} en ${te}</td><td><b>Robot</b></td><td><b>Fondo</b></td></tr><tr><td>Si va mal</td><td>${eur(z[0])}</td><td>${eur(m.fondo[0])}</td></tr><tr><td>Lo normal</td><td>${eur(z[2])}</td><td>${eur(m.fondo[1])}</td></tr><tr><td>Si va bien</td><td>${eur(z[4])}</td><td>${eur(m.fondo[2])}</td></tr></table>
+  <p style="margin-top:10px">De cada 100 futuros, el robot acaba <b>perdiendo en ${pl10(m.pierde)}</b>, <b>gana al fondo en ${pl10(m.gana)}</b> y <b>dobla tu dinero en ${pl10(m.dobla)}</b>.</p><p class="nota" style="margin-top:6px">Ya con impuestos. Baraja los días del ensayo, que salió algo mejor de lo real: no es una predicción.${mFl?' "Con prudencia" supone que el fondo gana un 4% al año y que el robot no tiene ninguna ventaja propia.':''}</p>`}
+/* historia larga del ensayo, aunque se esté viendo la prueba en marcha */
+let enC=null;function EN(){const k=JSON.stringify(Pact('P'))+M.P.fechas.length;if(enC?.k!==k)enC={k,X:Paciente.correr(M.P,()=>({...Pact('P'),pausa:false}),M.P.fechas[Paciente.MINSES],null)};return enC.X.dias.length>=Tiempo.MIN?enC.X:null}
 V.cerebro=()=>{
   const X=R[rob],P=Pact(),s=sig()[rob],m=ROB[rob].mod,cam=[];let ant;X.dias.forEach(d=>{if(d.id!==ant||!cam.length)cam.push(d);ant=d.id});const op=X.dias.filter(d=>d.id).length;
   return`<section><h2>Cómo aprende</h2>${rob==='R'?`<p>Cada noche repasa las últimas ${P.ventana} sesiones con ${m.EST.length} estrategias. Los dos primeros tercios le sirven para estudiar y el último es el examen. Solo compra con una que haya ganado en las dos partes, con los gastos descontados.</p>`:`<p>Cada semana repasa las últimas ${P.ventana} sesiones (unos ${String(+(P.ventana/250).toFixed(1)).replace('.',',')} años) con ${m.EST.length} estrategias. Dos tercios para estudiar y uno de examen. Para aprobar no basta con ganar: tiene que ganar <b>más que el fondo mundial</b> en las dos partes.</p>`}<p style="margin-top:8px">Ha tenido estrategia aprobada <b>${op} de ${X.dias.length}</b> días.</p></section>
   <section><h2>Clasificación para la próxima sesión</h2>${s.tabla.length?`<div class="papel"><table><tr><th>Estrategia</th><th>Estudio</th><th>Examen</th><th>Veces</th></tr>${s.tabla.slice().sort((a,b)=>b.ok-a.ok).slice(0,8).map(e=>`<tr${e.id===s.id?' style="background:#dcebe8"':''}><td><b>${m.porId[e.id].fam}</b>${e.id===s.id?' (elegida)':e.ok?' (apta)':''}<br><small>${m.porId[e.id].txt}</small></td><td class="${cls(e.a*1e3)}">${pct(e.a*100)}</td><td class="${cls(e.b*1e3)}">${pct(e.b*100)}</td><td>${e.n}</td></tr>`).join('')}</table><p class="nota" style="margin-top:8px">${rob==='P'?'Media por operación de lo que gana por encima del fondo mundial, con gastos y tasas.':'Media por operación, con gastos.'}</p></div>`:`<p>${s.por}</p>`}</section>
+  <section><h2>Máquina del tiempo</h2><p>Mezcla los días que ya pasaron para ver en qué podría acabar tu dinero.</p><div id="maq">${pintaMaq()}</div></section>
   <section><h2>Probar otros porcentajes</h2><p>Repite el ensayo entero con distintas ganancias y pérdidas máximas. Toca una casilla para usarla.</p><div id="lab">${pintaLab()}</div></section>
   <section><h2>Diario de cambios</h2>${cam.length?`<ul class="diario">${cam.slice(-12).reverse().map(c=>`<li><b>${fch(c.f,{day:'numeric',month:'short',year:'numeric'})}: ${c.id?m.porId[c.id].fam:'sin estrategia'}</b><br>${c.id?may(m.porId[c.id].txt)+'. ':''}<span class="nota">${c.por}</span></li>`).join('')}</ul>`:'<p>Se irá llenando con cada sesión.</p>'}</section>`};
 const LAB={R:{tp:[.5,1,1.5,2,3],sl:[.3,.5,1,1.5]},P:{tp:[5,10,20,0],sl:[3,5,8]}};
@@ -609,7 +663,7 @@ function pintaLab(){const l=LAB[rob],N=l.tp.length*l.sl.length;
   <p class="nota" style="margin-top:8px">Euros antes de impuestos. Columnas: ganancia objetivo. Filas: pérdida máxima. En el mismo periodo el fondo mundial hizo ${eur(R[rob].ref,1)}. La mejor casilla del pasado puede ser casualidad: fíate más de una zona entera que de una casilla suelta.</p>`}
 async function correLab(){const r=rob,l=LAB[r],m=ROB[r].mod,L=lab={n:0,r:l.sl.map(()=>[])},h=real(r)?ini(r):null,d0=r==='P'?M.P.fechas[Paciente.MINSES]:null,mm=r==='P'?M.P:m.preparar(D.R),v=()=>$('#lab')&&lab===L&&($('#lab').innerHTML=pintaLab());
   for(let i=0;i<l.sl.length;i++)for(const t of l.tp){v();await new Promise(q=>setTimeout(q,10));if(lab!==L)return;L.r[i].push(m.correr(mm,()=>({...Pact(r),pausa:false,tp:t,sl:l.sl[i]}),d0,h).bruto);if(r==='R')mm.cache.clear();L.n++}v()}
-const CAMPOS={R:[['capital','Dinero ficticio de partida (€)','No se puede cambiar con la prueba en marcha.'],['importe','Dinero por compra (€)',''],['tp','Ganancia para vender (%)',''],['sl','Pérdida máxima por operación (%)','Si el precio da un salto, la pérdida puede ser mayor.'],['maxPos','Compras abiertas a la vez',''],['stopDia','Parada del día si pierde (%)','Sobre todo el dinero que tenga el robot.'],['stopTotal','Parada total si pierde (%)','Sobre el dinero de partida.'],['coste','Gasto por compra o venta (%)','Diferencia entre precio de compra y de venta.'],['ventana','Sesiones que repasa','Entre 21 y 120.']],
+const CAMPOS={R:[['capital','Dinero ficticio de partida (€)','No se puede cambiar con la prueba en marcha.'],['importe','Dinero por compra (€)',''],['tp','Ganancia para vender (%)',''],['sl','Pérdida máxima por operación (%)','Si el precio da un salto, la pérdida puede ser mayor.'],['maxPos','Compras abiertas a la vez',''],['maxOps','Compras máximas al día','Evita que se líe a operar en un mal día.'],['stopDia','Parada del día si pierde (%)','Sobre todo el dinero que tenga el robot.'],['stopTotal','Parada total si pierde (%)','Sobre el dinero de partida.'],['coste','Gasto por compra o venta (%)','Diferencia entre precio de compra y de venta.'],['ventana','Sesiones que repasa','Entre 21 y 120.']],
   P:[['capital','Dinero ficticio de partida (€)','No se puede cambiar con la prueba en marcha.'],['importe','Dinero por compra (€)',''],['tp','Ganancia para vender (%)','Pon 0 para no fijar objetivo y dejar correr lo que sube.'],['sl','Pérdida máxima por operación (%)','Si abre con un salto, la pérdida puede ser mayor.'],['trail','Vende si cae desde su máximo (%)','Protege lo ganado: el tope sube con el precio y nunca baja.'],['maxPos','Inversiones abiertas a la vez',''],['maxDias','Sesiones que puede guardar una compra',''],['stopTotal','Parada total si pierde (%)','Vende todo y deja de operar.'],['coste','Gasto por compra o venta (%)','Las tasas de España, Francia e Italia por comprar acciones se suman aparte.'],['ventana','Sesiones que repasa','Entre 250 y 1000. Un año son unas 250.']]};
 V.ajustes=()=>{
   const P=Pact(),tk=Object.keys(D[rob].valores).filter(t=>t!==Motor.REF),fs=M[rob].fechas,on=!!ini(rob);
@@ -637,6 +691,7 @@ document.addEventListener('click',e=>{
   else if(d.a==='pausa'){const p=!Pact().pausa;cambiarP({pausa:p});q();toast(p?(rob==='P'?'Deja de comprar desde la próxima sesión. Lo abierto sigue con su tope.':'Parado desde la próxima sesión'):'Vuelve a operar en la próxima sesión')}
   else if(d.saca){if(confirm(`El robot apartará ${eur(R[d.saca].cap)} en la próxima sesión y seguirá solo con lo ganado. ¿Sacarlo?`)){E.saca[d.saca]=manana();guardar();calcFase();q();toast('Pedido. Se aplica en la próxima sesión')}}
   else if(d.nosaca){E.saca[d.nosaca]=null;guardar();calcFase();q()}
+  else if(d.a==='maq'||d.an||d.fl!==undefined){if(d.an)mAn=+d.an;if(d.fl!==undefined)mFl=d.fl==='1';if(d.a==='maq'||maq)maq=Tiempo.simular(EN(),mAn,mFl);$('#maq').innerHTML=pintaMaq()}
   else if(d.a==='lab')correLab();
   else if(d.a==='traer'){const u=$('#url').value.trim();if(!/^https:\/\//.test(u))return toast('La dirección tiene que empezar por https://');E.url=u;guardar();traer(true)}
   else if(d.a==='fich')$('#fich').click();
